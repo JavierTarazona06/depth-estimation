@@ -1,0 +1,245 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+
+\begin{document}
+
+\title{Note de lecture et proposition de projet - Depth estimation monoculaire avec transformée de distance sur contours pré-sémantiques}
+
+\author{
+    \IEEEauthorblockN{1\textsuperscript{st} Javier Andres TARAZONA JIMENEZ}
+    \IEEEauthorblockA{\textit{Ingénieur Degree Programme STIC} \\
+    \textit{ENSTA Paris}\\
+    Paris, France \\
+    javier-andres.tarazona@ensta.fr \\
+    2026
+    }
+}
+
+\maketitle
+
+\begin{abstract}
+...
+\end{abstract}
+
+\begin{IEEEkeywords}
+SI, si si.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+    Dans le cadre de mon Projet de Recherche de 2\textsuperscript{e} année à 
+l’ENSTA Paris, je souhaite approfondir les méthodes d’estimation de profondeur 
+monoculaire auto-supervisée appliquées à la navigation autonome et, plus largement, 
+à la compréhension 3D de scènes complexes. Mon intérêt s’est porté en particulier 
+sur le travail \emph{Improved Monocular Depth Prediction Using Distance Transform 
+Over Pre-semantic Contours with Self-supervised Neural Networks} (CVPR~2025) 
+\cite{cvpr2025-depth}, qui propose d’exploiter conjointement des contours 
+pré-sémantiques et la transformée de distance pour améliorer la qualité des 
+cartes de profondeur, notamment dans les zones peu texturées.
+
+    Ce sujet fait écho à mon parcours d’ingénieur en informatique 
+(double diplôme ENSTA Paris -- Universidad Nacional de Colombia) 
+et à mon expérience en vision pour la route chez Engin.AI, où j’ai été confronté à 
+la nécessité d’estimer de façon robuste la géométrie de la scène à partir d’une 
+seule caméra.
+
+L’objectif de ce document est :
+{\renewcommand{\theenumi}{\roman{enumi}}%
+\renewcommand{\labelenumi}{(\theenumi)}%
+\begin{enumerate}
+\item présenter ma compréhension des contributions principales de ce travail et de ses fondations (notamment CoopNet pour la co-formation profondeur/odométrie/flux optique) ;
+\item proposer un mini-projet expérimental, accompagné d’une première idée de dépôt GitHub, visant à explorer de manière simplifiée l’impact de la transformée de distance sur l’apprentissage de la profondeur.
+\end{enumerate}
+}
+
+
+\section{Problème abordé par les articles selon mon interprétation}
+
+\subsection{La profondeur monoculaire auto-supervisée}
+
+Les applications de vision par ordinateur ont fortement besoin de la profondeur d'une scène pour estimer 
+les distances entre les éléments qui s'y trouvent. Par exemple, en navigation autonome, le véhicule doit 
+se localiser, détecter les obstacles autour de lui et connaître leur distance pour pouvoir manœuvrer. Dans 
+ce contexte, on pourrait utiliser des capteurs comme le LiDAR ou la stéréo (deux caméras séparées qui observent 
+la scène depuis deux points de vue) pour obtenir la profondeur. Cependant, beaucoup d'applications dépendent d'une 
+seule caméra monoculaire. C'est pour cela que l'on développe des méthodes d'apprentissage profond pour estimer 
+une profondeur monoculaire : un \emph{map} de profondeur à partir d'une seule image RGB. Le réseau infère la 
+géométrie, c'est-à-dire la distance par pixel, à partir de l'apparence.
+
+Un des grands défis est de rendre ce processus auto-supervisé, c'est-à-dire sans données de profondeur réelles 
+pour entraîner le réseau. En pratique, on prend deux frames consécutifs d'une vidéo et on prédit deux choses : 
+la profondeur et l'ego-motion (mouvement de la caméra). Ensuite, on reconstruit le second frame à partir du 
+premier. Si la reconstruction ressemble au frame réel, le modèle est jugé satisfaisant.
+
+Cependant, il y a un problème important : la perte photométrique. Elle mesure la distance entre le frame 
+réel et sa reconstruction. Dans le paper, on utilise une combinaison de SSIM (Structural Similarity Index 
+Measure), qui compare la structure locale entre images (luminance, contraste, motifs), et une différence 
+de couleur absolue pixel par pixel. Donc, si la reconstruction est mauvaise, la perte photométrique est 
+élevée.
+
+En réalité, il existe un phénomène dans lequel les zones avec peu de texture (murs lisses, ciel, etc.) 
+se reconstruisent mal, car il n'y a pas assez de détails pour que le réseau apprenne une profondeur fiable. 
+Autrement dit, il y a plusieurs correspondances possibles, et la perte photométrique ne permet pas de distinguer 
+correctement la profondeur correcte.
+
+En plus, le cadre auto-supervisé suppose une constance d'apparence entre frames. Cela signifie qu'il ne devrait 
+pas y avoir d'objets qui bougent, d'occlusions (parties qui apparaissent ou disparaissent), ni de changements 
+d'éclairage. Comme solution, le paper \cite{cvpr2025-depth} propose d'utiliser des contours 
+pré-sémantiques (des bords) et d'appliquer une transformée de distance sur ces contours pour créer 
+un canal additionnel avec plus de variation dans les zones uniformes. Cette transformée de distance 
+est une carte où chaque pixel stocke sa distance au bord le plus proche. Ainsi, on augmente l'information 
+là où la texture est pauvre, on améliore la discrimination des correspondances entre frames, et on améliore 
+la qualité de la profondeur prédite.
+
+Enfin, le modèle est entraîné de manière complémentaire avec profondeur + contours + ego-motion.
+
+\subsection{D'où viennent les contours pré-sémantiques ?}
+
+Ils proviennent d'un modèle : une \textit{edge network} entraînée de manière auto-supervisée. 
+Cette même réseau produit une carte de probabilité de bord par pixel. Pour se superviser, on génère des pseudo-étiquettes à partir de la profondeur prédite ; on en déduit des normales (orientation locale de la surface) et on détecte les discontinuités via les passages par zéro du Laplacien et la norme du gradient.
+
+Le Laplacien est utile car il mesure comment la courbure d'une fonction change dans le voisinage d'un pixel. S'il y a un passage par zéro, le Laplacien change de signe entre pixels voisins, ce qui indique un bord ou une occlusion. Le gradient mesure à quelle vitesse une image ou un \textit{map} change dans chaque direction (x, y), et sa norme est la taille de ce changement. Si elle est grande, il y a une variation brusque et donc un possible contour.
+
+Ensuite, on applique un post-traitement (\textit{hysteresis thresholding}, \textit{non-maximum suppression}, fermeture morphologique, filtrage) pour obtenir des contours fins. En résumé : les contours proviennent d'une red de bords auto-supervisée guidée par des signaux géométriques (profondeur + normales), pas par des “classes”.
+
+\begin{itemize}
+\item \textbf{Hysteresis thresholding} : décider \textit{bord sûr} (seuil haut) ou \textit{bord faible} (seuil bas). On ne garde les bords faibles que s'ils sont connectés à des bords sûrs.
+\item \textbf{Non-maximum suppression} : affiner les bords ; dans la direction du gradient, on conserve uniquement le maximum local et on supprime les voisins, ce qui produit des contours plus fins.
+\item \textbf{Fermeture morphologique} : combler de petits trous dans les bords en connectant des segments proches.
+\item \textbf{Filtrage des contours} : éliminer les fragments très courts ou le bruit isolé.
+\end{itemize}
+
+\subsubsection{Les pseudo-étiquettes de contours viennent de la profondeur prédite, mais d'où vient cette profondeur ?}
+
+La profondeur prédite provient du modèle de profondeur du système lui-même. Ce réseau est entraîné en auto-supervision avec une perte photométrique : il utilise deux frames, prédit la profondeur et l'ego-motion, reconstruit un frame et minimise l'erreur.
+
+Le flux est donc le suivant :
+\begin{enumerate}
+\item La profondeur est d'abord estimée par le réseau, même si cette estimation est imparfaite.
+\item À partir de cette profondeur, on calcule des normales et on génère des pseudo-étiquettes de contours.
+\item Ces pseudo-étiquettes servent à entraîner la red de bords, et les contours obtenus aident ensuite à améliorer la profondeur.
+\end{enumerate}
+
+On a ainsi une boucle de co-entraînement : la profondeur initiale vient d'un modèle auto-supervisé, puis elle est raffinée grâce 
+aux contours.
+
+\subsection{CoopNet (WACV 2023) comme base}
+
+CoopNet est une architecture proposée par les auteurs dans \emph{Rebalancing Gradient to Improve Self-Supervised Co-Training of Depth, Odometry and Optical Flow Predictions} \cite{wacv2023-coopnet}. L'idée est de co-entraîner trois réseaux en même temps à partir d'un même signal auto-supervisé de reconstruction photométrique. Les trois réseaux sont :
+\begin{itemize}
+    \item \textbf{Réseau de profondeur (Depth)} : prédit un map de profondeur pour chaque pixel.
+    \item \textbf{Réseau de pose / odométrie} : prédit le mouvement de la caméra entre deux frames (6 degrés de liberté : 3 de translation et 3 de rotation).
+    \item \textbf{Réseau de flot optique (Optical Flow)} : prédit le déplacement de chaque pixel entre deux frames.
+\end{itemize}
+
+Ce modèle résout deux problèmes mentionnés auparavant :
+
+\subsubsection{Objets en mouvement}
+
+Ils sont mieux gérés, car l'analyse depth+pose suppose une scène rigide, alors que le flot optique permet de modéliser les objets dynamiques. Cela améliore la reconstruction et la qualité de la profondeur.
+
+\subsubsection{Déséquilibre des gradients}
+
+En entraînement conjoint, le réseau de flot optique tend à produire des résultats satisfaisants plus vite, car il ajuste le mouvement pixel par pixel. En revanche, profondeur et odométrie sont plus contraintes (géométrie rigide et monoculaire). Résultat : le flot optique domine l'apprentissage et les deux autres réseaux n'apprennent pas bien. Comme la perte photométrique baisse surtout grâce au flow, le modèle se fige et peut dégénérer (profondeur incorrecte ou instable).
+
+La solution est que CoopNet introduit une façon plus équitable de répartir le gradient, avec les étapes suivantes :
+
+\begin{enumerate}
+    \item Identifier qui explique le mieux chaque pixel avec
+    \[
+        \Delta(p)=\Phi\!\left(I_t,\hat I^{\text{depth+pose}}_s\right)-\Phi\!\left(I_t,\hat I^{\text{flow}}_s\right),
+    \]
+    où \(\Phi\) est la perte photométrique, \(I_t\) le frame réel, \(\hat I^{\text{depth+pose}}_s\) la reconstruction via profondeur+odométrie, et \(\hat I^{\text{flow}}_s\) la reconstruction via flot optique. Un \(|\Delta(p)|\) grand indique un fort désaccord (souvent du mouvement). Si \(\Delta(p)\) est proche de la moyenne, les deux méthodes concordent (zone rigide). Si \(\Delta(p) > 0\), le flow explique mieux (erreur plus faible). Si \(\Delta(p) < 0\), depth+pose explique mieux (ou le flow échoue).
+
+    \item Utiliser un voisinage de quantiles autour de la moyenne. On définit \(\mathcal V_\eta=[q_{-\eta},q_{\eta}]\), où \(q_{-\eta}\) et \(q_{\eta}\) sont les quantiles de \(\Delta(p)\) qui encadrent la moyenne. Le pair depth+pose est entraîné uniquement sur les pixels dans \(\mathcal V_\eta\) (plus rigides et stables), tandis que le flow est entraîné sur tous les pixels, avec un poids plus fort sur les queues (mouvement).
+\end{enumerate}
+
+De cette manière, le flow ne monopolise pas l'apprentissage. Depth+pose ne reçoivent pas de gradients bruités par les objets mobiles. Le flow continue d'apprendre correctement, mais ne domine plus l'entraînement des autres.
+
+
+\subsubsection{Résultats obtenus}
+
+Pour évaluer la justesse du modèle, on utilise des métriques standard qui comparent les maps de profondeur : la profondeur prédite \(d_{\text{pred}}\) versus la \textit{ground truth} \(d_{\text{gt}}\), mesurée par un capteur (ou obtenue en stéréo).
+
+On calcule d'abord des métriques d'erreur (le but est qu'elles soient basses) :
+\begin{itemize}
+    \item \textbf{Abs Rel} (\textit{Absolute Relative Error}) :
+    \[
+        \mathrm{AbsRel}=\frac{1}{N}\sum_{p} \frac{\left|d_{\text{pred}}(p)-d_{\text{gt}}(p)\right|}{d_{\text{gt}}(p)}.
+    \]
+    En moyenne, quelle fraction d'erreur fait-on ?
+
+    \item \textbf{Sq Rel} (\textit{Squared Relative Error}) :
+    \[
+        \mathrm{SqRel}=\frac{1}{N}\sum_{p} \frac{\left(d_{\text{pred}}(p)-d_{\text{gt}}(p)\right)^2}{d_{\text{gt}}(p)}.
+    \]
+    C'est similaire à AbsRel, mais ça pénalise davantage les grosses erreurs.
+
+    \item \textbf{RMSE} (\textit{Root Mean Squared Error}) :
+    \[
+        \mathrm{RMSE}=\sqrt{\frac{1}{N}\sum_{p} \left(d_{\text{pred}}(p)-d_{\text{gt}}(p)\right)^2}.
+    \]
+    Ça punit encore plus les grosses erreurs : quelques zones où l'on se trompe beaucoup, et le RMSE monte vite.
+
+    \item \textbf{RMSE log} (\textit{RMSE in log space}) :
+    \[
+        \mathrm{RMSE}_{\log}=\sqrt{\frac{1}{N}\sum_{p} \left(\log\left(d_{\text{pred}}(p)\right)-\log\left(d_{\text{gt}}(p)\right)\right)^2}.
+    \]
+    Utile car on exprime l'erreur en termes multiplicatifs : se tromper par un facteur (x2, /2, x3, etc.).
+\end{itemize}
+
+On utilise aussi des métriques de précision : elles donnent le pourcentage de pixels dont la profondeur prédite est \emph{assez proche} de la profondeur réelle. On définit un seuil \(t = 1.25^i\) et on compte les pixels qui vérifient :
+\[
+    \max\!\left(\frac{d_{\text{pred}}(p)}{d_{\text{gt}}(p)},\frac{d_{\text{gt}}(p)}{d_{\text{pred}}(p)}\right) < 1.25^i.
+\]
+On obtient ainsi :
+\begin{itemize}
+\item \(\delta_1\) : \(i=1\) (seuil \(1.25\), strict) ;
+\item \(\delta_2\) : \(i=2\) (seuil \(1.25^2 \approx 1.56\)) ;
+\item \(\delta_3\) : \(i=3\) (seuil \(1.25^3 \approx 1.95\), plus permissif).
+\end{itemize}
+
+Une fois les métriques définies, il faut savoir \emph{avec qui} comparer. Dans le paper \cite{cvpr2025-depth}, on compare deux scénarios :
+\begin{itemize}
+\item \textbf{In-domain} : entraînement et évaluation sur le même dataset.
+\item \textbf{Out-of-domain} : entraînement sur un dataset et évaluation sur un autre (plus difficile, car le modèle n'a pas vu ce type de scènes).
+\end{itemize}
+Ici, les datasets utilisés sont KITTI et Cityscapes.
+
+Interprétation rapide des résultats :
+
+\noindent\textbf{KITTI 2015 (in-domain).} 
+
+Monodepth2 : AbsRel \(0.110\), RMSE \(4.642\), \(\delta_1\) \(0.883\). 
+
+Ours (R50) : AbsRel \(0.104\), RMSE \(4.453\), \(\delta_1\) \(0.885\).\\
+
+Avec le modèle proposé, on obtient \(\approx 5.5\%\) de moins d'erreur relatif moyen (AbsRel). La baisse du RMSE signifie moins de grosses erreurs, et le \(\delta_1\) légèrement plus haut veut dire plus de pixels proches de la vérité selon le seuil.
+
+\noindent\textbf{Cityscapes (in-domain).} 
+
+CoopNet : AbsRel \(0.121\), RMSE \(7.01\), \(\delta_1\) \(0.846\). 
+
+Ours (R50) : AbsRel \(0.115\), RMSE \(6.79\), \(\delta_1\) \(0.850\).\\
+
+Sur Cityscapes, comme c'est plus urbain et dynamique, les erreurs sont plus grandes (d'où RMSE \(\approx 7\)). Malgré ça, Ours améliore : moins d'erreur et plus de pixels corrects.
+
+\noindent\textbf{Cityscapes \(\rightarrow\) KITTI (out-of-domain).} 
+
+CoopNet : AbsRel \(0.125\), RMSE \(5.251\). 
+
+Ours : AbsRel \(0.116\), RMSE \(4.892\).\\
+
+Ici l'objectif est de voir qui se dégrade le moins quand on change de dataset. Le modèle de \cite{cvpr2025-depth} se dégrade moins que CoopNet, donc il généralise mieux.
+
+
+\begin{thebibliography}{1}
+\bibitem{cvpr2025-depth}
+M. Hariat, A. Manzanera, and D. Filliat, ``Improved Monocular Depth Prediction Using Distance Transform Over Pre-semantic Contours with Self-supervised Neural Networks,'' in \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2025.
+\bibitem{wacv2023-coopnet}
+M. Hariat, A. Manzanera, and D. Filliat, ``Rebalancing Gradient to Improve Self-Supervised Co-Training of Depth, Odometry and Optical Flow Predictions,'' in \emph{Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV)}, 2023.
+\end{thebibliography}
+
+\end{document}
